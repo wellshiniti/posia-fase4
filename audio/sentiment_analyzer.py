@@ -1,11 +1,8 @@
-import os, json, boto3, logging
+import json, boto3
 from pathlib import Path
 from datetime import datetime
 from typing import Dict, List, Optional
 from collections import Counter
-
-logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
-logger = logging.getLogger(__name__)
 
 class ComprehendSentimentAnalyzer:
     """Análise de sentimento usando AWS Comprehend"""

@@ -1,4 +1,3 @@
-# main_router.py
 import argparse
 import json
 import logging
@@ -8,9 +7,8 @@ import smtplib
 from email.message import EmailMessage
 import os
 from audio.HealthAudioPipeline import HealthAudioPipeline
-
-# Import do seu módulo de vídeo. Ajuste o nome do módulo se o arquivo tiver outro nome.
 import video.DomesticViolence as dv
+import cv2
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -27,20 +25,13 @@ class VideoHandler:
         return Path(self.cfg.best_model_path).is_file()
 
     def load_model_and_classes(self):
-        """
-        Se existir arquivo de modelo salvo, carrega model + classes.
-        Caso contrário, treina com run_training(cfg) e retorna (model, class_names).
-        """
         device = dv.get_device()
         if self._model_file_exists():
-            logger.info(f"Modelo pré-treinado encontrado em {self.cfg.best_model_path}. Carregando...")
-            # Recupera classes a partir dos dataloaders
             _, _, class_names = dv.get_dataloaders(self.cfg.data_root, batch_size=1, img_size=self.cfg.imgsz)
             model = dv.build_model(num_classes=len(class_names), freeze_backbone=True).to(device)
             state = dv.torch.load(self.cfg.best_model_path, map_location=device)
             model.load_state_dict(state)
             model.to(device)
-            logger.info("Modelo carregado com sucesso.")
             return model, class_names
 
         logger.info("Nenhum modelo pré-treinado encontrado. Iniciando treino com run_training()...")
@@ -63,7 +54,6 @@ class MainProcessor:
         self.video_cfg = video_cfg or dv.Config()
         self.video_handler = VideoHandler(self.video_cfg)
 
-        # Config de email (lê do ambiente; ajuste conforme necessário)
         self.smtp_host = os.getenv("SMTP_HOST", "smtp.gmail.com")
         self.smtp_port = int(os.getenv("SMTP_PORT", "587"))
         self.smtp_user = os.getenv("SMTP_USER", "")
@@ -83,7 +73,6 @@ class MainProcessor:
         analysis = result.get("analysis", {})
         risk = analysis.get("risk_level")
         sentiment = analysis.get("sentiment", {}).get("sentiment", "").lower()
-        # Regras de exemplo: notificar se risco alto ou sentimento negativo
         return (risk == "high") or (sentiment in {"negative", "negativo", "neg"})
     
     def _should_notify_video(self, result: dict) -> bool:
@@ -92,21 +81,15 @@ class MainProcessor:
         return bool(result.get("violence_detected"))
     
     def notify_email(self, subject: str, body: str, to: str = None) -> None:
-        """
-        Envia um email simples via SMTP. Lê credenciais do ambiente.
-        Não lança exceção em produção; apenas loga erro.
-        """
         to = to or self.alert_recipient
         if not (self.smtp_user and self.smtp_pass):
-            logger.warning("Credenciais SMTP não configuradas; pulando envio de email.")
+            logger.warning("SMTP não configurado; alerta não enviado.")
             return
-
         msg = EmailMessage()
         msg["Subject"] = subject
         msg["From"] = self.alert_sender
         msg["To"] = to
         msg.set_content(body)
-
         try:
             with smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=10) as smtp:
                 smtp.ehlo()
@@ -115,9 +98,17 @@ class MainProcessor:
                     smtp.ehlo()
                 smtp.login(self.smtp_user, self.smtp_pass)
                 smtp.send_message(msg)
-            logger.info(f"Email de alerta enviado para {to}")
+            logger.info(f"Alerta enviado para {to}")
         except Exception as e:
-            logger.exception(f"Falha ao enviar email de alerta: {e}")
+            logger.error(f"Falha ao enviar email: {e}")
+
+    def capture_frame(self, video_path: str, frame_number: int, output_path: str):
+        cap = cv2.VideoCapture(video_path)
+        cap.set(cv2.CAP_PROP_POS_FRAMES, frame_number)
+        ret, frame = cap.read()
+        if ret:
+            cv2.imwrite(output_path, frame)
+        cap.release()        
 
     def process(self, file_path: str) -> Dict[str, Any]:
         path = Path(file_path)
@@ -126,47 +117,57 @@ class MainProcessor:
             return {"status": "error", "error": "file_not_found", "file": str(path)}
 
         if self._is_audio(path):
-            logger.info("Arquivo identificado como áudio. Processando com HealthAudioPipeline.")
+            logger.info("Processando áudio...")
             result = self.audio_pipeline.process_audio(str(path))
             saved = self.audio_pipeline.save(result)
-
-            # Verifica gatilho e notifica se necessário
             if self._should_notify_audio(result):
-                subject = f"[ALERTA] Áudio com risco detectado: {result.get('file')}"
-                body = (
-                    f"Arquivo: {result.get('file')}\n"
-                    f"Risco: {result.get('analysis', {}).get('risk_level')}\n"
-                    f"Sentimento: {result.get('analysis', {}).get('sentiment', {}).get('sentiment')}\n\n"
-                    f"Trecho da transcrição:\n{(result.get('transcript') or '')[:1000]}\n\n"
-                    f"Resultado completo salvo em: {saved}"
+                self.notify_email(
+                    subject=f"[ALERTA] Áudio com risco: {result.get('file')}",
+                    body=f"Arquivo: {result.get('file')}\nRisco: {result.get('analysis', {}).get('risk_level')}\nSentimento: {result.get('analysis', {}).get('sentiment', {}).get('sentiment')}\n\nResultado salvo em: {saved}"
                 )
-                self.notify_email(subject, body)
-
             return {"type": "audio", "result": result, "saved": saved}
 
         if self._is_video(path):
-            logger.info("Arquivo identificado como vídeo. Processando com DomesticViolence pipeline.")
+            logger.info("Processando vídeo...")
             try:
                 model, class_names = self.video_handler.load_model_and_classes()
                 result = self.video_handler.infer(model, class_names, str(path))
             except Exception as e:
-                logger.exception("Erro ao processar vídeo")
+                logger.error(f"Erro ao processar vídeo: {e}")
                 result = {"file": path.name, "status": "error", "error": str(e)}
 
             saved = self.audio_pipeline.save(result, prefix="video_result")
 
-            # Verifica gatilho e notifica se necessário
             if self._should_notify_video(result):
-                subject = f"[ALERTA] Violência detectada no vídeo: {result.get('file')}"
-                # inclui primeiras detecções no corpo
-                detections_preview = "\n".join(f"frame {f}: {lab} ({conf:.2f})" for f, lab, conf in result.get("detections", [])[:10])
-                body = (
-                    f"Arquivo: {result.get('file')}\n"
-                    f"Violência detectada: {result.get('violence_detected')}\n\n"
-                    f"Detecções (amostra):\n{detections_preview}\n\n"
-                    f"Resultado completo salvo em: {saved}"
-                )
-                self.notify_email(subject, body)
+                subject = f"[ALERTA] Violência detectada: {result.get('file')}"
+                body = f"Arquivo: {result.get('file')}\nViolência: {result.get('violence_detected')}\n\nResultado salvo em: {saved}"
+
+                # Captura o primeiro frame detectado
+                if result.get("detections"):
+                    frame_number = result["detections"][0][0]  # índice do frame
+                    frame_path = "frame_detectado.jpg"
+                    self.capture_frame(str(path), frame_number, frame_path)
+
+                    # Anexa frame ao e-mail
+                    msg = EmailMessage()
+                    msg["Subject"] = subject
+                    msg["From"] = self.alert_sender
+                    msg["To"] = self.alert_recipient
+                    msg.set_content(body)
+                    with open(frame_path, "rb") as f:
+                        msg.add_attachment(f.read(),
+                                           maintype="image",
+                                           subtype="jpeg",
+                                           filename="frame_detectado.jpg")
+                    try:
+                        with smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=10) as smtp:
+                            if self.smtp_port == 587:
+                                smtp.starttls()
+                            smtp.login(self.smtp_user, self.smtp_pass)
+                            smtp.send_message(msg)
+                        logger.info(f"Alerta com screenshot enviado para {self.alert_recipient}")
+                    except Exception as e:
+                        logger.error(f"Falha ao enviar email com screenshot: {e}")
 
             return {"type": "video", "result": result, "saved": saved}
 
@@ -175,20 +176,17 @@ class MainProcessor:
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description="Roteador que chama pipeline de áudio ou vídeo conforme tipo do arquivo")
-    p.add_argument("--file", required=True, help="Caminho para o arquivo de áudio ou vídeo")
-    p.add_argument("--region", default="us-east-1", help="Região AWS (para pipeline de áudio)")
-    p.add_argument("--results-dir", default="pipeline_results", help="Diretório para salvar resultados")
-    p.add_argument("--video-data-root", default=dv.Config.data_root, help="Diretório com train/val para treinar o modelo de vídeo (se necessário)")
+    p = argparse.ArgumentParser(description="Pipeline de áudio/vídeo")
+    p.add_argument("--file", required=True, help="Arquivo de áudio ou vídeo")
+    p.add_argument("--region", default="us-east-1", help="Região AWS")
+    p.add_argument("--results-dir", default="pipeline_results", help="Diretório de resultados")
+    p.add_argument("--video-data-root", default=dv.Config.data_root, help="Diretório de treino/val para vídeo")
     return p.parse_args()
 
 
 def main():
     args = parse_args()
-    # Ajusta config de vídeo se o usuário passou outro data_root
-    video_cfg = dv.Config()
-    video_cfg.data_root = args.video_data_root
-
+    video_cfg = dv.Config(); video_cfg.data_root = args.video_data_root
     processor = MainProcessor(region=args.region, results_dir=args.results_dir, video_cfg=video_cfg)
     outcome = processor.process(args.file)
 
@@ -196,9 +194,7 @@ def main():
     if outcome.get("status") == "error":
         print(f"Erro: {outcome.get('error')}")
     else:
-        typ = outcome.get("type")
-        print(f"Tipo: {typ}")
-        print("Detalhes:")
+        print(f"Tipo: {outcome.get('type')}")
         print(json.dumps(outcome["result"], indent=2, ensure_ascii=False))
         print(f"Arquivo salvo em: {outcome.get('saved')}")
 

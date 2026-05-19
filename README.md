@@ -166,39 +166,20 @@ Todos os resultados são salvos em `pipeline_results/` como JSON:
 }
 ```
 
-## 📝 Licença
-
-MIT License - Veja o arquivo LICENSE para detalhes.
-
-```python
-import pandas as pd
-
-# Após processar lote
-results = pipeline.process_batch_audio(audio_dir)
-
-# Converter para DataFrame
-rows = []
-for result in results['results']:
-    rows.append({
-        'file': result['file'],
-        'category': result['category'],
-        'sentiment': result['analysis']['sentiment']['sentiment'],
-        'risk': result['analysis']['risk_level'],
-        'positive_score': result['analysis']['sentiment']['scores']['positive'],
-        'negative_score': result['analysis']['sentiment']['scores']['negative'],
-    })
-
-df = pd.DataFrame(rows)
-df.to_csv('analises.csv', index=False)
-```
-
 ## 🔐 Segurança
 
 - ✅ Nunca commit `.env` com credenciais reais
 - ✅ Use AWS IAM roles em produção
 - ✅ Implemente KMS para encrypt dados no S3
-- ✅ Revise logs de CloudTrail regularmente
 - ✅ Limite permissões IAM ao mínimo necessário
+
+## 📚 Fontes dos Dados
+
+- [Saúde da Mulher - Áudios (Hugging Face)](https://huggingface.co/datasets/brunoretiro/saude-mulher-openai-tts/tree/main/audios)  
+  Dataset de áudios sintéticos em português utilizado para treinar e validar o pipeline de transcrição e análise de sentimento.
+
+- [Shutterstock](https://www.shutterstock.com/)  
+  Banco de imagens utilizado para coletar exemplos visuais de violência doméstica, empregados no treinamento do modelo de reconhecimento de vídeo.
 
 ## 📚 Referências
 
@@ -211,7 +192,7 @@ df.to_csv('analises.csv', index=False)
 
 Este projeto é licenciado sob a MIT License - veja o arquivo [LICENSE](LICENSE) para detalhes.
 
-## 👥 Autores
+## 👥 Autor
 
 Desenvolvido como parte do projeto POSIA Fase 4 - Análise de Saúde da Mulher
 
