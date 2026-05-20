@@ -1,4 +1,4 @@
-import os, boto3, time, logging, requests, json
+import os, boto3, time, logging, json
 from pathlib import Path
 from datetime import datetime
 from typing import Dict, List, Optional
